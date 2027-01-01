@@ -3,12 +3,38 @@
 A campus web application for reporting lost and found items, browsing reports by
 location or category, and privately contacting item owners/finders.
 
+**Stack:** Python · Flask · MongoDB Atlas · HTML/CSS/JavaScript
+
+## Problem and solution
+
+Lost items on a college campus are often reported through scattered messages. This application centralizes reports, helps students find matching items, and provides private conversations between users.
+
+```mermaid
+flowchart LR
+    U[Student] --> F[Flask web app]
+    F --> A[Account and session authentication]
+    F --> I[Lost and found reports]
+    F --> M[Private conversations]
+    A --> D[(MongoDB)]
+    I --> D
+    M --> D
+```
+
+| Collection | Purpose |
+| --- | --- |
+| users | User identity and hashed passwords |
+| items | Reports, category, location, description, image and ownership |
+| messages | Messages scoped to an item and conversation participants |
+
+The project demonstrates CRUD operations, account management, database integration, and authorization checks. See [application source](app.py) and [automated tests](tests/).
+
 ## Features
+
 
 - Register with an `@nbkrist.org` email address and sign in.
 - Report lost or found items with photos and location details.
 - Browse, filter, and search reports.
-- Mark your own lost item as found.
+- Remove your own report using the mark-found action.
 - Send and receive private messages in separate item/contact threads.
 
 ## Technology stack
@@ -54,7 +80,22 @@ location or category, and privately contacting item owners/finders.
 
    Open http://127.0.0.1:5000.
 
+## Recruiter walkthrough
+
+| User action | Application routes |
+| --- | --- |
+| Register or sign in | `/register`, `/login` |
+| Browse or report items | `/dashboard`, `/items`, `/add_item`, `/view_lost_items`, `/view_found_items` |
+| Resolve a report | `POST /mark_found/<id>` |
+| Contact a reporter | `/inbox`, `/conversation/<id>`, `/send_message/<id>` |
+| Sign out | `POST /logout` |
+
+The institutional email restriction checks the address suffix; it does not verify ownership of an email account.
+
+**Verification:** [GitHub Actions authentication test run](https://github.com/Chandana-Sai07/Lost-and-Found-Management/actions/runs/53171607325) completed successfully. See the test section below for local checks.
+
 ## Authentication and authorization
+
 
 The application uses email/password authentication and Flask signed-cookie
 sessions, not JWT access tokens, refresh tokens, or OAuth.
@@ -123,3 +164,6 @@ requirements.txt    Application dependencies
 ```
 
 Author: N. Chandana Sai
+
+---
+**Chandana Sai Nagella** · [Portfolio](https://chandana-sai07.github.io/) · [LinkedIn](https://www.linkedin.com/in/chandana-sai-nagella/)
