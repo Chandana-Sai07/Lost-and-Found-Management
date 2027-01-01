@@ -64,3 +64,19 @@
 - **static/js/script.js** - Added messaging functionality
 - **requirements.txt** - Added necessary dependencies
 - **TODO.md** - Project tracking and documentation
+
+## Authentication hardening follow-up
+
+- [x] Load signing secret and MongoDB URI from environment variables.
+- [x] Remove the unrestricted database-debug endpoint.
+- [x] Validate CSRF tokens for POST forms and use POST-only logout.
+- [x] Use HttpOnly, SameSite=Lax, Secure-by-default session cookies.
+- [x] Disable debug mode in the application entry point.
+- [x] Separate message threads by item and participant; require an existing
+      contact before the item owner replies.
+- [x] Correct the README to reflect the Flask/MongoDB implementation.
+- [x] Add authentication and messaging regression tests using a mocked database.
+- [ ] Run regression tests with installed dependencies and confirm deployment
+      settings over HTTPS.
+- [ ] Consider email verification, login throttling, password reset, and
+      server-side session revocation before production use.

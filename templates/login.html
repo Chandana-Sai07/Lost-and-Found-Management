@@ -12,6 +12,7 @@
       <div class="flash {{ category }}">{{ message }}</div>
       {% endfor %} {% endif %} {% endwith %}
       <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="email" name="email" placeholder="Email" required />
         <input
           type="password"

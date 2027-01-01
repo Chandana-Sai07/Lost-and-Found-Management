@@ -12,6 +12,7 @@
 
         <div class="search-container">
           <form method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <select name="status">
               <option value="all">All Items</option>
               <option value="lost">Lost Items</option>
