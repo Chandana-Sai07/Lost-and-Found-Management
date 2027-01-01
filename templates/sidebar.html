@@ -12,7 +12,12 @@
 </aside>
 
 <div class="logout-top">
-  <a href="{{ url_for('logout') }}" class="logout-btn"><span class="icon">🚪</span> Logout</a>
+  {% if 'user_id' in session %}
+  <form method="POST" action="{{ url_for('logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="logout-btn"><span class="icon">🚪</span> Logout</button>
+  </form>
+  {% else %}
+  <a href="{{ url_for('login') }}" class="logout-btn">Login</a>
+  {% endif %}
 </div>
-  </ul>
-</aside>

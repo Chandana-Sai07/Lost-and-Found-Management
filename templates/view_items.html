@@ -9,6 +9,7 @@
             <h1>{{ title }}</h1>
             <div class="search-container">
                 <form method="POST" action="{{ url_for('index') }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <select name="status">
                         <option value="all" {% if request.form.get('status') == 'all' %}selected{% endif %}>All</option>
                         <option value="lost" {% if request.form.get('status') == 'lost' %}selected{% endif %}>Lost</option>

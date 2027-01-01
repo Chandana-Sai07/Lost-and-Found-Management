@@ -13,7 +13,7 @@
 
         {% if conversations %}
         <div class="conversations">
-          {% for item_id, conv_data in conversations.items() %}
+          {% for conv_data in conversations %}
           <div class="conversation-card">
             {% if conv_data.item.image %}
             <img
@@ -23,6 +23,7 @@
             {% endif %}
             <div class="conversation-info">
               <h3>{{ conv_data.item.title }}</h3>
+              <p>Contact: {{ conv_data.partner_name }}</p>
               <p>{{ conv_data.item.description }}</p>
               <small
                 >Status: {{ conv_data.item.status }} | Location: {{
@@ -38,7 +39,7 @@
                 {% endif %}
               </div>
               <a
-                href="{{ url_for('conversation', item_id=item_id) }}"
+                href="{{ url_for('conversation', item_id=conv_data.item._id, partner=conv_data.partner_id) }}"
                 class="btn-contact"
                 >View Conversation</a
               >

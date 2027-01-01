@@ -1,20 +1,54 @@
-# Profile page
-
-from flask import Flask, render_template, request, redirect, session, url_for, flash
+from flask import Flask, render_template, request, redirect, session, url_for, flash, abort
 from flask_pymongo import PyMongo
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from bson.objectid import ObjectId
 import os
 import datetime
+import secrets
+from dotenv import load_dotenv
 
+load_dotenv()
 app = Flask(__name__)
-app.secret_key = "secret_key_here"
 
-# MongoDB Atlas configuration
-app.config["MONGO_URI"] = "urlnogpdbatlas"
+# Keep secrets out of the repository. Require explicit configuration.
+secret_key = os.environ.get("SECRET_KEY", "")
+mongo_uri = os.environ.get("MONGO_URI", "")
+if len(secret_key) < 32:
+    raise RuntimeError("Set SECRET_KEY to a random value of at least 32 characters.")
+if not mongo_uri:
+    raise RuntimeError("Set MONGO_URI to a MongoDB URI including the database name.")
 
+app.config.update(
+    SECRET_KEY=secret_key,
+    MONGO_URI=mongo_uri,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    # Only disable Secure for local HTTP development.
+    SESSION_COOKIE_SECURE=os.environ.get("SESSION_COOKIE_SECURE", "true").lower() != "false",
+    PERMANENT_SESSION_LIFETIME=datetime.timedelta(hours=8),
+)
 mongo = PyMongo(app)
+if mongo.db is None:
+    raise RuntimeError("MONGO_URI must include a database name.")
+
+# A random per-session CSRF token protects POST forms, including login/logout.
+def csrf_token():
+    if "_csrf_token" not in session:
+        session["_csrf_token"] = secrets.token_urlsafe(32)
+    return session["_csrf_token"]
+
+app.jinja_env.globals["csrf_token"] = csrf_token
+
+@app.before_request
+def protect_post_requests():
+    if request.method == "POST":
+        expected = session.get("_csrf_token")
+        submitted = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
+        if not expected or not submitted or not secrets.compare_digest(
+            expected.encode("utf-8"), submitted.encode("utf-8")
+        ):
+            abort(400, description="Missing or invalid CSRF token. Reload the page and try again.")
 
 # Upload configuration
 UPLOAD_FOLDER = 'static/uploads'
@@ -55,13 +89,17 @@ def index():
 @app.route('/register', methods=['GET','POST'])
 def register():
     if request.method == 'POST':
-        username = request.form['username']
-        email = request.form['email']
+        username = request.form.get('username', '').strip()
+        email = request.form.get('email', '').strip()
         # Enforce email domain restriction
-        if not email.endswith('@nbkrist.org'):
+        if email.count('@') != 1 or not email.split('@')[0] or email.split('@')[1].lower() != 'nbkrist.org':
             flash("Registration allowed only with @nbkrist.org email addresses.", "danger")
             return redirect(url_for('register'))
-        password = generate_password_hash(request.form['password'])
+        raw_password = request.form.get('password', '')
+        if not username or not raw_password:
+            flash("Username and password are required.", "danger")
+            return redirect(url_for('register'))
+        password = generate_password_hash(raw_password)
         if mongo.db.users.find_one({"email": email}):
             flash("Email already exists!", "danger")
             return redirect(url_for('register'))
@@ -74,10 +112,12 @@ def register():
 @app.route('/login', methods=['GET','POST'])
 def login():
     if request.method=='POST':
-        email=request.form['email']
-        password=request.form['password']
+        email = request.form.get('email', '').strip()
+        password = request.form.get('password', '')
         user = mongo.db.users.find_one({"email": email})
         if user and check_password_hash(user['password'], password):
+            session.clear()
+            session.permanent = True
             session['user_id'] = str(user['_id'])
             session['username'] = user['username']
             return redirect(url_for('dashboard'))
@@ -130,7 +170,7 @@ def add_item():
     return redirect(url_for('login'))
 
 # Logout
-@app.route('/logout')
+@app.route('/logout', methods=['POST'])
 def logout():
     session.clear()
     return redirect(url_for('landing'))
@@ -158,155 +198,163 @@ def view_found_items():
 @app.route('/mark_found/<item_id>', methods=['POST'])
 def mark_found(item_id):
     if 'user_id' in session:
+        if not ObjectId.is_valid(item_id):
+            abort(404)
         item = mongo.db.items.find_one({"_id": ObjectId(item_id), "user_id": session['user_id']})
         if item:
-            mongo.db.items.delete_one({"_id": ObjectId(item_id)})
+            mongo.db.items.delete_one({"_id": ObjectId(item_id), "user_id": session['user_id']})
             flash("Item removed from database as found.", "success")
         else:
             flash("Item not found or unauthorized.", "danger")
         return redirect(url_for('dashboard'))
     return redirect(url_for('login'))
 
-# Test DB connection
-@app.route('/test_db')
-def test_db():
-    users = list(mongo.db.users.find())
-    items = list(mongo.db.items.find())
-    return {"users": users, "items": items}
-
 # ==================== MESSAGING SYSTEM ====================
 
-# Inbox - View all conversations
+def message_thread(item_id, user_id, partner_id):
+    """Select only the two participants' messages for a given item."""
+    return {
+        "item_id": item_id,
+        "$or": [
+            {"sender_id": user_id, "receiver_id": partner_id},
+            {"sender_id": partner_id, "receiver_id": user_id},
+        ],
+    }
+
+
+def get_thread(item_id):
+    """A contact can only talk to the item owner; owners select an existing contact."""
+    if not ObjectId.is_valid(item_id):
+        abort(404)
+    item = mongo.db.items.find_one({"_id": ObjectId(item_id)})
+    if not item:
+        abort(404)
+    current_id = ObjectId(session["user_id"])
+    owner_id = ObjectId(item["user_id"])
+    requested_partner = request.args.get("partner")
+    if current_id == owner_id:
+        if not requested_partner:
+            # Owners choose the intended recipient through their inbox.
+            return item, current_id, None
+        if not ObjectId.is_valid(requested_partner):
+            abort(404)
+        partner_id = ObjectId(requested_partner)
+        if partner_id == current_id or not mongo.db.messages.find_one(
+            message_thread(item["_id"], current_id, partner_id)
+        ):
+            abort(403)
+    else:
+        partner_id = owner_id
+        if requested_partner is not None and requested_partner != str(owner_id):
+            abort(403)
+    return item, current_id, partner_id
+
+
 @app.route('/inbox')
 def inbox():
     if 'user_id' not in session:
         return redirect(url_for('login'))
 
-    # Get all messages where user is sender or receiver
-    sent_messages = list(mongo.db.messages.find({"sender_id": ObjectId(session['user_id'])}).sort("timestamp", -1))
-    received_messages = list(mongo.db.messages.find({"receiver_id": ObjectId(session['user_id'])}).sort("timestamp", -1))
-
-    # Combine and get unique conversations
+    current_id = ObjectId(session["user_id"])
+    messages = mongo.db.messages.find({
+        "$or": [{"sender_id": current_id}, {"receiver_id": current_id}]
+    }).sort("timestamp", -1)
     conversations = {}
-    for msg in sent_messages + received_messages:
-        item_id = str(msg['item_id'])
-        if item_id not in conversations:
-            conversations[item_id] = {
-                'item': mongo.db.items.find_one({"_id": msg['item_id']}),
-                'last_message': msg,
-                'unread_count': 0
-            }
+    for msg in messages:
+        item_id = msg["item_id"]
+        partner_id = msg["receiver_id"] if msg["sender_id"] == current_id else msg["sender_id"]
+        key = (item_id, partner_id)
+        if key in conversations:
+            continue
+        item = mongo.db.items.find_one({"_id": item_id})
+        if not item:
+            continue  # The original item was removed.
+        owner_id = ObjectId(item["user_id"])
+        if owner_id not in (current_id, partner_id) or current_id == partner_id:
+            continue
+        partner = mongo.db.users.find_one({"_id": partner_id}, {"username": 1})
+        conversations[key] = {
+            "item": item,
+            "partner_id": str(partner_id),
+            "partner_name": partner["username"] if partner else "Unknown",
+            "last_message": msg,
+            "unread_count": mongo.db.messages.count_documents({
+                "item_id": item_id, "sender_id": partner_id,
+                "receiver_id": current_id, "read": False,
+            }),
+        }
+    return render_template('inbox.html', conversations=list(conversations.values()))
 
-    # Count unread messages
-    for item_id in conversations:
-        unread_count = mongo.db.messages.count_documents({
-            "item_id": ObjectId(item_id),
-            "receiver_id": ObjectId(session['user_id']),
-            "read": False
-        })
-        conversations[item_id]['unread_count'] = unread_count
 
-    return render_template('inbox.html', conversations=conversations)
-
-# Conversation - View messages for specific item
 @app.route('/conversation/<item_id>')
 def conversation(item_id):
     if 'user_id' not in session:
         return redirect(url_for('login'))
 
-    item = mongo.db.items.find_one({"_id": ObjectId(item_id)})
-    if not item:
-        flash("Item not found.", "danger")
+    item, current_id, partner_id = get_thread(item_id)
+    if partner_id is None:
         return redirect(url_for('inbox'))
 
-    # Get all messages for this item (full thread)
-    messages = list(mongo.db.messages.find({
-        "item_id": ObjectId(item_id)
-    }).sort("timestamp", 1))
-
-    # Mark messages as read
+    messages = list(mongo.db.messages.find(
+        message_thread(item["_id"], current_id, partner_id)
+    ).sort("timestamp", 1))
     mongo.db.messages.update_many({
-        "item_id": ObjectId(item_id),
-        "receiver_id": ObjectId(session['user_id']),
-        "read": False
+        "item_id": item["_id"], "sender_id": partner_id,
+        "receiver_id": current_id, "read": False,
     }, {"$set": {"read": True}})
 
-    # Get the other user (item owner if current user is finder, or vice versa)
-    other_user_id = item['user_id'] if item['user_id'] != session['user_id'] else None
-    if other_user_id:
-        other_user = mongo.db.users.find_one({"_id": ObjectId(other_user_id)})
-    else:
-        other_user = None
-
-    # Build users dictionary for all message senders
-    user_ids = set(str(msg['sender_id']) for msg in messages)
+    other_user = mongo.db.users.find_one({"_id": partner_id}, {"username": 1, "email": 1})
     users = {}
-    for uid in user_ids:
-        user_obj = mongo.db.users.find_one({"_id": ObjectId(uid)})
-        if user_obj:
-            users[uid] = {"username": user_obj["username"], "email": user_obj["email"]}
-        else:
-            users[uid] = {"username": "Unknown", "email": ""}
+    for uid in (current_id, partner_id):
+        user = mongo.db.users.find_one({"_id": uid}, {"username": 1, "email": 1})
+        users[str(uid)] = user or {"username": "Unknown", "email": ""}
+    return render_template(
+        'conversation.html', item=item, messages=messages, other_user=other_user,
+        users=users, partner_id=str(partner_id),
+    )
 
-    return render_template('conversation.html', item=item, messages=messages, other_user=other_user, users=users)
 
-# Send message
 @app.route('/send_message/<item_id>', methods=['POST'])
 def send_message(item_id):
     if 'user_id' not in session:
         return redirect(url_for('login'))
 
-    item = mongo.db.items.find_one({"_id": ObjectId(item_id)})
-    if not item:
-        flash("Item not found.", "danger")
-        return redirect(url_for('index'))
+    item, current_id, partner_id = get_thread(item_id)
+    if partner_id is None:
+        return redirect(url_for('inbox'))
 
-    message_text = request.form.get('message')
+    message_text = request.form.get('message', '').strip()
     if not message_text:
         flash("Message cannot be empty.", "danger")
-        return redirect(url_for('conversation', item_id=item_id))
-
-    # Determine receiver: if current user is owner, send to contacting user; else send to owner
-    if item['user_id'] == session['user_id']:
-        # Owner replying: find the other user in the conversation
-        last_message = mongo.db.messages.find_one({
-            "item_id": ObjectId(item_id),
-            "sender_id": {"$ne": ObjectId(session['user_id'])}
-        }, sort=[("timestamp", -1)])
-        if last_message:
-            receiver_id = last_message['sender_id']
-        else:
-            flash("No user to reply to yet.", "danger")
-            return redirect(url_for('conversation', item_id=item_id))
     else:
-        # Non-owner: send to owner
-        receiver_id = item['user_id']
+        mongo.db.messages.insert_one({
+            "item_id": item["_id"],
+            "sender_id": current_id,
+            "receiver_id": partner_id,
+            "message": message_text,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc),
+            "read": False,
+        })
+        flash("Message sent successfully!", "success")
 
-    # Insert message
-    mongo.db.messages.insert_one({
-        "item_id": ObjectId(item_id),
-        "sender_id": ObjectId(session['user_id']),
-        "receiver_id": ObjectId(receiver_id),
-        "message": message_text,
-        "timestamp": datetime.datetime.utcnow(),
-        "read": False
-    })
+    return redirect(url_for('conversation', item_id=item_id, partner=str(partner_id)))
 
-    flash("Message sent successfully!", "success")
-    return redirect(url_for('conversation', item_id=item_id))
 
-# Mark message as read
 @app.route('/mark_message_read/<message_id>', methods=['POST'])
 def mark_message_read(message_id):
     if 'user_id' not in session:
         return redirect(url_for('login'))
-
-    mongo.db.messages.update_one({
+    if not ObjectId.is_valid(message_id):
+        abort(404)
+    result = mongo.db.messages.update_one({
         "_id": ObjectId(message_id),
-        "receiver_id": ObjectId(session['user_id'])
+        "receiver_id": ObjectId(session["user_id"]),
     }, {"$set": {"read": True}})
-
+    if not result.matched_count:
+        abort(404)
     return {"success": True}
 
-if __name__=='__main__':
-    app.run(debug=True)
+
+if __name__ == '__main__':
+    # Never enable the debugger in deployed environments.
+    app.run(debug=False)

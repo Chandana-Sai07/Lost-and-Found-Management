@@ -30,6 +30,7 @@
             </small>
             {% if item.status == 'lost' and item.user_id == session['user_id'] %}
             <form method="POST" action="{{ url_for('mark_found', item_id=item._id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <button type="submit" class="btn-mark-found">Mark as Found</button>
             </form>
             {% endif %}
